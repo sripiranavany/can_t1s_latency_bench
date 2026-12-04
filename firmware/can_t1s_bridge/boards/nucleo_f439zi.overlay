@@ -1,0 +1,151 @@
+/*
+ * NUCLEO-F439ZI + MikroE Two-Wire ETH Click (LAN8651) + CAN1 for the latency
+ * test bed. Self-contained: this does not depend on the overlays under
+ * host-tools/with-click-shield/.
+ *
+ * Wiring (SPI2; same pins as Click Shield for Nucleo-144 socket 3, logic-level
+ * switch at 3V3). RST is not on PH1, so the HSE crystal-derived clock stays.
+ *
+ *   click mikroBUS pin   STM32
+ *   -------------------  -----
+ *   4  SCK               PD3
+ *   5  MISO (SDO)        PC2
+ *   6  MOSI (SDI)        PC3
+ *   3  CS                PC9
+ *   2  RST               PC8
+ *   15 INT (IRQ)         PD2
+ *
+ *   CAN1 (external transceiver, e.g. MCP2562 on the carrier PCB):
+ *   PD1 = CAN_TX, PD0 = CAN_RX
+ *
+ * TODO: confirm these against the CAN SPE CARRIER schematic net names; the
+ * carrier routes the click via the morpho headers, which may differ.
+ *
+ * PLCA node-id / node-count here are only boot defaults; change them at runtime
+ * with the `plca` shell commands. Each board needs its own MAC (`eth mac`).
+ */
+
+#include <zephyr/dt-bindings/gpio/gpio.h>
+
+/*
+ * Wiring selection:
+ *   0 = Click Shield socket 3 pins (SPI2) - the table above
+ *   1 = CAN SPE CARRIER PCB pins (SPI3)
+ *
+ *   signal    shield (0)   carrier (1)   carrier net
+ *   --------  -----------  ------------  -----------
+ *   SCK       PD3          PC10          SPI_SCK
+ *   MISO      PC2          PC11          SPI_MISO
+ *   MOSI      PC3          PC12          SPI_MOSI
+ *   CS        PC9          PD2           SPI_CS
+ *   RST       PC8          PC9           MB_RST
+ *   INT       PD2          PC8           MB_INT
+ *   CAN1 TX   PD1          PD1           CAN1_TX (U1, J1, TP9)
+ *   CAN1 RX   PD0          PD0           CAN1_RX (U1, J1, TP10)
+ *
+ * NOTE: the carrier pins were checked against ST UM1974 Rev 11, Table 21
+ * (J7 = CN11, J8 = CN12), but not yet tested on the real board. The carrier
+ * also routes CAN2 (TX PB6, RX PB5: U2, J2, TP7/TP8), which the firmware does
+ * not use yet. Fit J4 to terminate CAN1.
+ *
+ * PC8, PC9 and PD2 are used in BOTH setups but for different signals, so never
+ * run a build on the other setup's hardware.
+ */
+#define USE_CARRIER_PCB 0
+
+/* Keep the board-default HSE bypass clock (ST-LINK 8 MHz MCO). */
+
+/* The STM32's own MAC/MDIO/PHY would claim iface 0; this board has no PHY. */
+&mac {
+	status = "disabled";
+};
+
+&mdio {
+	status = "disabled";
+};
+
+&eth_phy {
+	status = "disabled";
+};
+
+#if USE_CARRIER_PCB
+&spi3 {
+	pinctrl-0 = <&spi3_sck_pc10 &spi3_miso_pc11 &spi3_mosi_pc12>;
+	cs-gpios = <&gpiod 2 GPIO_ACTIVE_LOW>;
+#else
+&spi2 {
+	pinctrl-0 = <&spi2_sck_pd3 &spi2_miso_pc2 &spi2_mosi_pc3>;
+	cs-gpios = <&gpioc 9 GPIO_ACTIVE_LOW>;
+#endif
+	status = "okay";
+	pinctrl-names = "default";
+
+	eth0: lan865x@0 {
+		compatible = "microchip,lan865x";
+		status = "okay";
+		reg = <0>;
+		spi-cs-setup-delay-ns = <1000>;
+		phy-handle = <&t1s_phy>;
+
+#if USE_CARRIER_PCB
+		int-gpios = <&gpioc 8 GPIO_ACTIVE_LOW>;
+		rst-gpios = <&gpioc 9 GPIO_ACTIVE_LOW>;
+#else
+		int-gpios = <&gpiod 2 GPIO_ACTIVE_LOW>;
+		rst-gpios = <&gpioc 8 GPIO_ACTIVE_LOW>;
+#endif
+
+		spi-max-frequency = <20000000>;
+
+		/* LAN8651 has no OTP MAC; use a locally administered default and
+		 * override per board with `eth mac` (or edit here).
+		 */
+		local-mac-address = [02 00 00 00 00 01];
+
+		lan865x_mdio: lan865x_mdio {
+			compatible = "microchip,lan865x-mdio";
+			status = "okay";
+			#address-cells = <1>;
+			#size-cells = <0>;
+
+			t1s_phy: ethernet-phy@0 {
+				compatible = "microchip,t1s-phy";
+				reg = <0x0>;
+				status = "okay";
+
+				plca-enable;
+				plca-node-id = <1>;
+				plca-node-count = <4>;
+				plca-burst-count = <0x0>;
+				plca-burst-timer = <0x80>;
+				plca-to-timer = <0x20>;
+			};
+		};
+	};
+};
+
+/* bxCAN is classic CAN 2.0 only (no CAN FD on this part). */
+&can1 {
+	pinctrl-0 = <&can1_rx_pd0 &can1_tx_pd1>;
+	pinctrl-names = "default";
+	bitrate = <500000>;
+	status = "okay";
+
+	can-transceiver {
+		max-bitrate = <1000000>;
+	};
+};
+
+/* Settings storage for `cfg save`: two 16 KB sectors at the start of flash bank 2.
+ * The application is linked from offset 0, so the usual 0x8000 location would
+ * overlap the firmware.
+ */
+&flash0 {
+	partitions {
+		storage_partition: partition@100000 {
+			compatible = "zephyr,mapped-partition";
+			label = "storage";
+			reg = <0x00100000 DT_SIZE_K(32)>;
+		};
+	};
+};

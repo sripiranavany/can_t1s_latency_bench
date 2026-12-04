@@ -1,3 +1,5 @@
 *-backups/
 _autosave-*
 *.lck
+build/
+flash.log
