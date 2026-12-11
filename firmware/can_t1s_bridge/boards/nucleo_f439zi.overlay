@@ -51,7 +51,7 @@
  * PC8, PC9 and PD2 are used in BOTH setups but for different signals, so never
  * run a build on the other setup's hardware.
  */
-#define USE_CARRIER_PCB 0
+#define USE_CARRIER_PCB 1
 
 /* Keep the board-default HSE bypass clock (ST-LINK 8 MHz MCO). */
 
