@@ -1,0 +1,18 @@
+diff --git a/drivers/ethernet/eth_lan865x_priv.h b/drivers/ethernet/eth_lan865x_priv.h
+index 776755329eb..37b29d5607f 100644
+--- a/drivers/ethernet/eth_lan865x_priv.h
++++ b/drivers/ethernet/eth_lan865x_priv.h
+@@ -21,7 +21,12 @@
+ #define LAN8650_DEVID             0x8650
+ #define LAN8651_DEVID             0x8651
+ #define LAN865X_REV_MASK          GENMASK(3, 0)
+-#define LAN865X_RESET_TIMEOUT     10
++/*
++ * Upstream default of 10ms is tighter than the observed reset-complete
++ * latency on some boards/click-shield setups (IRQ_N/RESETC has been seen
++ * arriving ~15-20ms after RESET_N deassertion). Widen the polling window.
++ */
++#define LAN865X_RESET_TIMEOUT     250
+ 
+ /* Memory Map Sector (MMS) 1 (0x1) */
+ #define LAN865x_MAC_NCR          MMS_REG(0x1, 0x000)

@@ -1,0 +1,47 @@
+# West manifest for the CAN-over-10BASE-T1S latency test bed.
+#
+# This repo is the manifest repository. Set up a fresh workspace with:
+#
+#   mkdir t1s-ws && cd t1s-ws
+#   git clone <this repo> can_t1s_latency_bench
+#   west init -l can_t1s_latency_bench
+#   west update
+#   west zephyr-export
+#   pip install -r zephyr/scripts/requirements.txt
+#   git -C zephyr apply ../can_t1s_latency_bench/patches/zephyr/*.patch
+#
+# Then build from inside can_t1s_latency_bench:
+#
+#   west build -b nucleo_f439zi -p always firmware/can_t1s_bridge
+
+manifest:
+  version: "1.2"
+
+  self:
+    path: can_t1s_latency_bench
+
+  remotes:
+    - name: zephyrproject-rtos
+      url-base: https://github.com/zephyrproject-rtos
+
+  projects:
+    - name: zephyr
+      remote: zephyrproject-rtos
+      # Zephyr main (v4.4.0-11884-g5058917ea61), the revision the firmware
+      # was developed and tested on. Needs patches/zephyr/*.patch on top.
+      revision: 5058917ea61b9d075f24c0dfeb89fdb95a405d52
+      import:
+        # Only the modules a NUCLEO-F439ZI build needs, instead of all ~80.
+        name-allowlist:
+          - cmsis
+          - cmsis_6
+          - hal_stm32
+          - picolibc
+
+    # Open1722 (IEEE 1722 / AVTP ACF-CAN) for roadmap step 3. It has no
+    # zephyr/module.yml yet, so it needs a small module wrapper before the
+    # firmware can link it. Uncomment when starting step 3.
+    # - name: Open1722
+    #   url: https://github.com/COVESA/Open1722
+    #   revision: main   # pin to a commit or tag once it builds for Cortex-M4
+    #   path: modules/lib/open1722
