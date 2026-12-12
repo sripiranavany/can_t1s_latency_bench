@@ -24,7 +24,13 @@
 #define MAX_COUNT 10000
 
 static atomic_t can_tx_ok, can_tx_err, can_rx, eth_tx_ok, eth_tx_err, eth_rx;
+/*
+ * Separate RX and TX sockets: a blocking recv() on a packet socket holds the
+ * socket's lock until a frame arrives, so sending on the same socket would
+ * block the shell. Protocol 0 makes the TX socket send-only (it receives nothing).
+ */
 static int eth_sock = -1;
+static int eth_tx_sock = -1;
 
 static void can_rx_cb(const struct device *dev, struct can_frame *frame, void *user_data)
 {
@@ -78,6 +84,10 @@ int test_init(void)
 	addr.sll_family = NET_AF_PACKET;
 	addr.sll_ifindex = net_if_get_by_iface(iface);
 	if (zsock_bind(eth_sock, (struct net_sockaddr *)&addr, sizeof(addr)) < 0) {
+		return -errno;
+	}
+	eth_tx_sock = zsock_socket(NET_AF_PACKET, NET_SOCK_RAW, 0);
+	if (eth_tx_sock < 0) {
 		return -errno;
 	}
 	k_thread_create(&eth_rx_data, eth_rx_stack, K_THREAD_STACK_SIZEOF(eth_rx_stack),
@@ -134,7 +144,7 @@ static int cmd_eth_send(const struct shell *sh, size_t argc, char **argv)
 	uint8_t frame[ETH_FRAME_LEN_MIN] = {0};
 	uint32_t count = 1;
 
-	if (!iface || eth_sock < 0) {
+	if (!iface || eth_tx_sock < 0) {
 		shell_error(sh, "Ethernet test socket not available");
 		return -ENODEV;
 	}
@@ -154,7 +164,7 @@ static int cmd_eth_send(const struct shell *sh, size_t argc, char **argv)
 
 	for (uint32_t i = 0; i < count; i++) {
 		sys_put_be32(i, &frame[14]);
-		if (zsock_sendto(eth_sock, frame, sizeof(frame), 0,
+		if (zsock_sendto(eth_tx_sock, frame, sizeof(frame), 0,
 				 (struct net_sockaddr *)&addr, sizeof(addr)) < 0) {
 			atomic_inc(&eth_tx_err);
 		} else {

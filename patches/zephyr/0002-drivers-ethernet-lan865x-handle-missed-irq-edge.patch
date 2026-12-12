@@ -1,0 +1,63 @@
+drivers: ethernet: lan865x: do not lose IRQ_N when its edge is missed
+
+The LAN865x IRQ_N output is a level signal, but the driver only reacts to
+its falling edge. If the edge is missed (IRQ_N already low when the GPIO
+interrupt is armed, or asserted again before it was seen going high), no
+new edge comes and received frames stay in the chip until the next TX
+happens to read them. Seen on a NUCLEO-F439ZI + Two-Wire ETH Click after
+boot: RX stalled until the node sent a frame itself.
+
+The interrupt thread now blocks on the semaphore only while IRQ_N is
+inactive and services it again straight away while it is still asserted.
+After 16 back-to-back passes it sleeps one tick, so a stuck-low line
+cannot starve the preemptible threads (the thread is cooperative).
+
+diff --git a/drivers/ethernet/eth_lan865x.c b/drivers/ethernet/eth_lan865x.c
+index 80732bef33d..f2d08444e5d 100644
+--- a/drivers/ethernet/eth_lan865x.c
++++ b/drivers/ethernet/eth_lan865x.c
+@@ -315,15 +315,43 @@ static void lan865x_read_chunks(const struct device *dev)
+ 	k_sem_give(&ctx->tx_rx_sem);
+ }
+ 
++/*
++ * Back-to-back passes allowed while IRQ_N stays asserted before the thread
++ * sleeps for one tick. This thread is cooperative, so without the sleep a
++ * stuck-low IRQ_N line would starve every preemptible thread.
++ */
++#define LAN865X_IRQ_MAX_BUSY_PASSES 16
++
+ static void lan865x_int_thread(const struct device *dev)
+ {
++	const struct lan865x_config *cfg = dev->config;
+ 	struct lan865x_data *ctx = dev->data;
+ 	struct oa_tc6 *tc6 = ctx->tc6;
+ 	uint32_t sts, ftr;
++	unsigned int busy = 0;
+ 	int ret;
+ 
+ 	while (true) {
+-		k_sem_take(&ctx->int_sem, K_FOREVER);
++		/*
++		 * IRQ_N is a level signal, but the GPIO interrupt only fires on
++		 * its falling edge. If that edge is missed, e.g. IRQ_N is already
++		 * low when the interrupt is armed or is asserted again before the
++		 * line was seen going high, no new edge follows and received
++		 * frames stay in the LAN865x until the next TX happens to read
++		 * them. So only block while IRQ_N is inactive; while it is still
++		 * asserted, service it again straight away.
++		 */
++		if (gpio_pin_get_dt(&cfg->interrupt) > 0) {
++			if (++busy > LAN865X_IRQ_MAX_BUSY_PASSES) {
++				k_sleep(K_TICKS(1));
++				busy = 0;
++			}
++			/* Drop a give from an edge that is handled by this pass. */
++			(void)k_sem_take(&ctx->int_sem, K_NO_WAIT);
++		} else {
++			busy = 0;
++			k_sem_take(&ctx->int_sem, K_FOREVER);
++		}
+ 		if (!ctx->reset) {
+ 			oa_tc6_reg_read(tc6, OA_STATUS0, &sts);
+ 			if (sts & OA_STATUS0_RESETC) {
