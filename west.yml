@@ -38,10 +38,9 @@ manifest:
           - hal_stm32
           - picolibc
 
-    # Open1722 (IEEE 1722 / AVTP ACF-CAN) for roadmap step 3. It has no
-    # zephyr/module.yml yet, so it needs a small module wrapper before the
-    # firmware can link it. Uncomment when starting step 3.
-    # - name: Open1722
-    #   url: https://github.com/COVESA/Open1722
-    #   revision: main   # pin to a commit or tag once it builds for Cortex-M4
-    #   path: modules/lib/open1722
+    # Open1722 (IEEE 1722 / AVTP ACF-CAN). It is not a Zephyr module itself;
+    # modules/open1722 wraps it and expects it in deps/ of this repo.
+    - name: Open1722
+      url: https://github.com/COVESA/Open1722
+      revision: 714067b0134cf36f89464dbc6ec25529c0e189c7 # v0.9.8
+      path: can_t1s_latency_bench/deps/open1722

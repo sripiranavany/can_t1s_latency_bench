@@ -190,70 +190,45 @@ send-only socket, `zsock_socket(NET_AF_PACKET, NET_SOCK_RAW, 0)`. Protocol 0
 receives nothing (`subsys/net/ip/connection.c`), so it holds no lock and does
 not fill up with copies of received frames.
 
-### 4.3 A receives only after A has sent something (open)
+### 4.3 A node receives only after it has sent something (fixed, A still to confirm)
 
-After a fresh boot of both boards:
+After a fresh boot, a board shows `rx=0` until it sends a frame itself. Then the
+waiting frames come out in one burst (13 received, the rest dropped with
+`<err> eth_lan865x: OA RX: Could not allocate packet!`, because there are only
+14 RX packets). That error is a symptom of the burst, not a buffer leak.
 
-1. B: `test eth send 02:00:00:00:00:01 10` → B `tx_ok=10`
-2. A: `test stats` → `rx=0`
-3. A: `test eth send 02:00:00:00:00:02 10` → afterwards A shows `rx=10`, B shows `rx=10`
-
-B always receives immediately. A gets frames only when it sends. In one run
-48 frames came out in one burst, causing
-`<err> eth_lan865x: OA RX: Could not allocate packet!` (only 14 RX packets) and
-`Raw drop 35` in `net stats`. That error is a symptom of the burst, not a
-buffer leak.
+**Both boards do this.** It first looked like a fault of A only, because B had
+always sent something before it was tested as a receiver. The tunnel test, where
+B only listens, showed the same stall on B: 0 of 1000 frames until
+`test eth send 02:00:00:00:00:01 1`, then 13 at once.
 
 What the evidence shows:
 
-- The bus works: B (node 1) reports `beacon_detected=1`, and A → B never loses frames.
-- The frames reach A's LAN8651 and wait there. When A sends, the driver checks
-  for waiting RX data as part of the send (`lan865x_port_send()` → `rca > 0` →
-  wakes the IRQ thread), and the frames come out.
-- So **A's driver is not being told that frames arrived**: the IRQ_N
-  interrupt does not reach it.
+- The bus, MAC addresses and PLCA are fine: the frames wait in the LAN8651.
+- **INT is wired correctly on both boards.** The driver only finishes its start-up
+  when INT signals the end of the chip reset; without it `lan865x_init()` fails
+  and there is no Ethernet interface. (The Click Shield INT pin was the earlier
+  suspect.)
 
-**Step taken: driver patch.** The LAN865x driver only reacts to the falling
-*edge* of IRQ_N. If that edge is missed (e.g. IRQ_N already low when the
-interrupt is armed), no new edge comes and RX stalls.
-[`patches/zephyr/0002-drivers-ethernet-lan865x-handle-missed-irq-edge.patch`](../patches/zephyr/0002-drivers-ethernet-lan865x-handle-missed-irq-edge.patch)
-makes the IRQ thread check the *level* of IRQ_N and handle it while it is low.
-After 16 back-to-back passes it sleeps one tick, so a stuck line cannot starve
-other threads. **Result: A still showed `rx=0` until it sent.** If IRQ_N were
-low on the pin the firmware watches, the patch would have handled it. So most
-likely the signal does not arrive on that pin at all.
+**Cause: start-up order in the driver.** The chip needs one data chunk
+exchange before IRQ_N signals new frames. Zephyr does it at the end of the reset,
+*before* it enables data transfer (`OA_CONFIG0_SYNC`), and never repeats it. The
+first TX is then the first exchange. The Linux driver (`oa_tc6_init()`) does an
+empty exchange *after* enabling data transfer.
 
-**Suspect: the Click Shield INT pin.** The repo has two different pin maps for
-socket 3:
+**Patches:**
 
-| Source | SPI | CS | INT | RST |
-|---|---|---|---|---|
-| Firmware option `USE_CARRIER_PCB=0` (from `host-tools/with-click-shield/boards/nucleo144-click-shield-socket3.overlay`) | SPI2 PD3/PC2/PC3 | PC9 | **PD2** | PC8 |
-| [`direct-lan8651-stm32f439zi.md`](direct-lan8651-stm32f439zi.md), `click-shield.overlay` (shield v102 schematic) | SPI1 PB3/PB4/PB5 | PG8 | **PG4** | PH1 |
+- [`0003-...-read-chunk-after-sync.patch`](../patches/zephyr/0003-drivers-ethernet-lan865x-read-chunk-after-sync.patch)
+  reads one chunk after data transfer is enabled. This is the fix.
+- [`0002-...-handle-missed-irq-edge.patch`](../patches/zephyr/0002-drivers-ethernet-lan865x-handle-missed-irq-edge.patch)
+  checks the level of IRQ_N as well as its edge. It did not fix this stall.
 
-See also [the IRQ_N power-ordering trap](direct-lan8651-stm32f439zi.md#the-irq_n-power-ordering-trap):
-if the shield powers the click from its own USB-C before the STM32 boots,
-IRQ_N is already low at start-up.
+**Result with patch 0003:** after flashing both boards, B received 1000 of 1000
+tunnel frames from A without having sent anything. Still to do: reset both boards
+and repeat from B to A.
 
-**Next checks:**
-
-1. A: `device list`. `spi@40003800` = SPI2 (`build-shield`), `spi@40013000` = SPI1,
-   `spi@40003c00` = SPI3 (`build-wired`). This confirms which build A runs.
-2. Reset both boards. B: `test eth send 02:00:00:00:00:01 10` (nothing from A).
-   Attach to A without reset and read the input registers:
-   ```gdb
-   x/wx 0x40020C10    # GPIOD IDR, bit 2 = PD2
-   x/wx 0x40021810    # GPIOG IDR, bit 4 = PG4
-   ```
-   IRQ_N is active-low: the pin that reads **0** is where INT arrives.
-   - PG4 low, PD2 high → fix the shield pin map in the overlay.
-   - PD2 low → INT arrives, so the patch should have handled it: check that A
-     runs the patched build, then investigate the driver.
-3. Note whether the Click Shield has its own USB-C cable connected.
-
-**Workaround until fixed:** after booting, send one frame from each board
-(`test eth send <other-mac> 1`). This is not acceptable for measurements,
-because a stalled receiver looks like frame loss.
+**Workaround without patch 0003:** after booting, send one frame from each board
+(`test eth send <other-mac> 1`) before starting a run.
 
 ---
 
@@ -268,4 +243,4 @@ because a stalled receiver looks like frame loss.
 | `command not found: define` | the script was sourced in zsh, not in GDB |
 | Shell hangs in a command | attach, `zbt`, look at `shell_uart` |
 | `Halting system` after a fault | `addr2line` on `pc` and `lr` from the dump, then `zstack` |
-| A node receives only after it sends | IRQ_N not reaching the driver (section 4.3) |
+| A node receives only after it sends | build without Zephyr patch 0003 (section 4.3) |

@@ -2,8 +2,10 @@
 #define BRIDGE_H
 
 #include <stdbool.h>
+#include <stddef.h>
 #include <stdint.h>
 #include <zephyr/device.h>
+#include <zephyr/drivers/can.h>
 #include <zephyr/net/net_if.h>
 #include <zephyr/net/phy.h>
 
@@ -35,5 +37,11 @@ int cfg_store_apply(void);
 
 /* ---- Data-path tests (test_cmds.c) ---- */
 int test_init(void);
+
+/* ---- CAN over AVTP tunnel (tunnel.c) ---- */
+int tunnel_init(void);
+/* Called for every received CAN frame (interrupt) and Ethernet frame (thread). */
+void tunnel_on_can_rx(const struct can_frame *frame);
+void tunnel_on_eth_rx(const uint8_t *buf, size_t len);
 
 #endif /* BRIDGE_H */

@@ -1,0 +1,29 @@
+drivers: ethernet: lan865x: read a chunk after enabling SYNC
+
+After a reset the driver exchanges one data chunk to get IRQ_N negated,
+but this happens before OA_CONFIG0_SYNC enables data transfer. Seen on two
+NUCLEO-F439ZI + LAN8651 nodes with different wiring: after boot, IRQ_N did
+not signal received frames until the node sent a frame itself.
+
+Wake the interrupt thread once at the end of the interface init so that it
+reads a chunk with data transfer enabled. The Linux OA-TC6 driver does the
+same at the end of oa_tc6_init().
+
+diff --git a/drivers/ethernet/eth_lan865x.c b/drivers/ethernet/eth_lan865x.c
+index f2d0844..8c9d18c 100644
+--- a/drivers/ethernet/eth_lan865x.c
++++ b/drivers/ethernet/eth_lan865x.c
+@@ -113,6 +113,13 @@ static void lan865x_iface_init(struct net_if *iface)
+ 
+ 	net_eth_carrier_on(iface);
+ 	ctx->iface_initialized = true;
++
++	/*
++	 * The data chunk that ends the reset sequence is sent before SYNC is
++	 * set. Without another one after it, IRQ_N does not signal received
++	 * frames until the first TX. Have the interrupt thread read a chunk.
++	 */
++	k_sem_give(&ctx->int_sem);
+ }
+ 
+ static enum ethernet_hw_caps lan865x_port_get_capabilities(const struct device *dev __unused,

@@ -3,6 +3,7 @@
  *
  *   test can send [count]              send CAN frames (ID/size from `bench`)
  *   test eth send <dst-mac> [count]    send EtherType 0x88b5 frames
+ *   test avtp                          CAN <-> AVTP conversion self-test
  *   test stats                         TX/RX counters
  *   test clear                         zero the counters
  */
@@ -16,6 +17,7 @@
 #include <zephyr/net/socket.h>
 #include <zephyr/shell/shell.h>
 
+#include "avtp_can.h"
 #include "bench_cfg.h"
 #include "bridge.h"
 
@@ -35,6 +37,8 @@ static int eth_tx_sock = -1;
 static void can_rx_cb(const struct device *dev, struct can_frame *frame, void *user_data)
 {
 	atomic_inc(&can_rx);
+	/* bxCAN calls one callback per frame, so the tunnel cannot add its own filter. */
+	tunnel_on_can_rx(frame);
 }
 
 static void can_tx_cb(const struct device *dev, int error, void *user_data)
@@ -56,6 +60,7 @@ static void eth_rx_thread(void *a, void *b, void *c)
 		if (n >= 14 && ((buf[12] << 8) | buf[13]) == TEST_ETHERTYPE) {
 			atomic_inc(&eth_rx);
 		}
+		tunnel_on_eth_rx(buf, n);
 	}
 }
 
@@ -176,6 +181,18 @@ static int cmd_eth_send(const struct shell *sh, size_t argc, char **argv)
 	return 0;
 }
 
+static int cmd_avtp(const struct shell *sh, size_t argc, char **argv)
+{
+	int line = avtp_can_selftest();
+
+	if (line) {
+		shell_error(sh, "FAIL at avtp_can_selftest.c:%d", line);
+		return -EIO;
+	}
+	shell_print(sh, "PASS");
+	return 0;
+}
+
 static int cmd_stats(const struct shell *sh, size_t argc, char **argv)
 {
 	shell_print(sh, "can: tx_ok=%ld tx_err=%ld rx=%ld", atomic_get(&can_tx_ok),
@@ -207,6 +224,7 @@ SHELL_STATIC_SUBCMD_SET_CREATE(test_eth_cmds,
 SHELL_STATIC_SUBCMD_SET_CREATE(test_cmds,
 	SHELL_CMD(can, &test_can_cmds, "CAN test frames", NULL),
 	SHELL_CMD(eth, &test_eth_cmds, "Ethernet test frames", NULL),
+	SHELL_CMD(avtp, NULL, "CAN <-> AVTP conversion self-test", cmd_avtp),
 	SHELL_CMD(stats, NULL, "Show counters", cmd_stats),
 	SHELL_CMD(clear, NULL, "Zero counters", cmd_clear),
 	SHELL_SUBCMD_SET_END);

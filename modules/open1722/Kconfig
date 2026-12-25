@@ -1,0 +1,5 @@
+config OPEN1722
+	bool "Open1722 (IEEE 1722 / AVTP) headers"
+	help
+	  Make COVESA Open1722 available as #include "avtp/...". The parts used
+	  here are header-only, so nothing is compiled or linked by the module.

@@ -1,10 +1,9 @@
 /*
  * CAN <-> 10BASE-T1S (PLCA) bridge for the latency/jitter test bed.
  *
- * Phase 1/2 scope: bring up the LAN865x interface and the CAN controller and
- * expose runtime configuration through the shell (see shell_cmds.c). The AVTP
- * ACF-CAN (Open1722) forwarding path and the bench instrumentation are added in
- * later phases.
+ * Brings up the LAN865x interface and the CAN controller, exposes runtime
+ * configuration through the shell (shell_cmds.c) and tunnels CAN over AVTP
+ * ACF-CAN (tunnel.c). The bench instrumentation is added in a later phase.
  */
 #include <zephyr/kernel.h>
 #include <zephyr/logging/log.h>
@@ -68,6 +67,11 @@ int main(void)
 		LOG_ERR("test path init failed: %d", ret);
 	}
 
+	ret = tunnel_init();
+	if (ret) {
+		LOG_ERR("tunnel init failed: %d", ret);
+	}
+
 	ret = cfg_store_init();
 	if (ret) {
 		LOG_ERR("settings init failed: %d", ret);
@@ -82,6 +86,6 @@ int main(void)
 		}
 	}
 
-	LOG_INF("ready: use `plca`, `can`, `eth`, `bench`, `test`, `cfg`");
+	LOG_INF("ready: use `plca`, `can`, `eth`, `bench`, `test`, `bridge`, `cfg`");
 	return 0;
 }

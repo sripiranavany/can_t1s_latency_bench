@@ -1,0 +1,4 @@
+name: open1722
+build:
+  cmake: .
+  kconfig: Kconfig

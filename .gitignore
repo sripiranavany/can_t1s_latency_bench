@@ -4,3 +4,4 @@ _autosave-*
 build/
 build-*/
 flash.log
+deps/

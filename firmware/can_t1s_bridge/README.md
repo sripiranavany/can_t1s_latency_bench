@@ -7,11 +7,13 @@ Zephyr firmware for the CAN-over-10BASE-T1S latency/jitter test bed. It targets 
 | Area | State |
 |---|---|
 | LAN865x bring-up, PLCA readout | Builds; checked on one board |
-| Two-node PLCA (beacon) | Not yet tested |
+| Two-node PLCA (beacon), raw Ethernet A to B | Works on two boards |
+| Receiving before the first send | Fixed by Zephyr patch 0003; confirmed on board B, **not yet on board A** (see `docs/debugging-two-node-bringup.md`) |
 | CAN1 control, shell (`plca`, `can`, `eth`, `bench`) | Builds; partly checked on one board |
 | Data-path tests (`test`) | Builds, **not yet tested on hardware** |
 | Settings persistence (`cfg`) | Builds, **not yet tested on hardware** |
-| Open1722 / AVTP ACF-CAN forwarding | Not started |
+| Open1722 module, CAN <-> AVTP conversion | Builds, **not yet tested on hardware** |
+| CAN over AVTP tunnel (`bridge`), one direction per board | A to B works on two boards with CAN in loopback: 1000 of 1000 frames, no errors. B to A and real CAN wiring **not yet tested** |
 | Bench instrumentation (markers, timestamps, stats) | Not started |
 
 This directory is separate from `host-tools/with-click-shield/`, which is left untouched as the reference prototype.
@@ -30,6 +32,10 @@ src/shell_cmds.c               plca / can / eth shell commands
 src/bench_cfg.c, bench_cfg.h   measurement settings (bench commands)
 src/cfg_store.c                persistent settings (cfg commands)
 src/test_cmds.c                CAN / Ethernet data-path tests (test commands)
+src/avtp_can.c, avtp_can.h     CAN frame <-> AVTP (NTSCF + ACF-CAN) conversion
+src/avtp_can_selftest.c        checks for the conversion (test avtp)
+src/tunnel.c                   CAN over AVTP tunnel and its counters (bridge commands)
+src/seq_track.h                finds gaps in sequence numbers
 ```
 
 ## Wiring (SPI2)
@@ -66,6 +72,13 @@ The carrier uses different pins (SPI3). Set `USE_CARRIER_PCB` to `1` in `boards/
 PC8, PC9 and PD2 carry different signals in the two setups, so do not run a build on the other setup's hardware.
 
 ## Build and flash
+
+The firmware needs [Open1722](https://github.com/COVESA/Open1722) in `deps/open1722`. In a workspace made from this repo's `west.yml`, `west update` puts it there. With a separate Zephyr installation, clone it once from the repo root:
+
+```
+git clone https://github.com/COVESA/Open1722 deps/open1722
+git -C deps/open1722 checkout 714067b0134cf36f89464dbc6ec25529c0e189c7   # v0.9.8, as in west.yml
+```
 
 ```
 west build -b nucleo_f439zi -p always firmware/can_t1s_bridge
@@ -122,11 +135,47 @@ Settings live in flash at `0x08100000` (32 KB). Do not save during a measurement
 |---|---|
 | `test can send [count]` | Send CAN frames using the `bench id` and `bench size` settings |
 | `test eth send <dst-mac> [count]` | Send EtherType `0x88b5` frames |
+| `test avtp` | Self-test of the CAN <-> AVTP conversion; needs no wiring |
 | `test stats` / `test clear` | Show / zero TX and RX counters |
 
 - **One board, CAN:** `can mode loopback`, `test can send 10`, `test stats`: expect `tx_ok=10 rx=10`. This checks the controller only, not the transceiver or wiring.
 - **Two boards, CAN:** `can mode normal` on both; send on one and check `rx` on the other. With no other node to acknowledge, sends fail.
 - **Two boards, Ethernet:** `test eth send <other board's MAC> 100`, then check `eth: rx` on the other board.
+
+### CAN over AVTP tunnel
+
+| Command | Purpose |
+|---|---|
+| `bridge start tx <dst-mac>` | Forward CAN1 to the other board; zeroes the counters |
+| `bridge start rx [check]` | Forward AVTP to CAN1; `check` also verifies the data written by `bridge gen`. Zeroes the counters |
+| `bridge gen [count]` | Send numbered test frames (default `bench count`, 0 = until stopped), one per `bench period`. Needs CAN loopback |
+| `bridge stop` | Stop and keep the counters |
+| `bridge stats` | Show the counters for each step |
+
+Each board forwards one direction only. The mode is not stored by `cfg save`.
+
+**A to B test without CAN transceivers.** Both controllers run in loopback, so only the T1S pair is needed. Start B first; restart both for every run.
+
+| Step | Board B (receiver) | Board A (sender) |
+|---|---|---|
+| 1 | `can mode loopback`, `can start` | `can mode loopback`, `can start` |
+| 2 | `bridge start rx check` | |
+| 3 | | `bridge start tx <B's MAC>` |
+| 4 | | `bench period 1000`, `bridge gen 1000` |
+| 5 | `bridge stats` | `bridge stats` |
+
+Pass: `generated`, `can_received`, `avtp_sent` (A), `avtp_received` and `can_sent` (B) are all equal, and every error counter is 0.
+
+| Counter | A non-zero value means |
+|---|---|
+| `queue_full`, `can_overrun` | A could not keep up with CAN |
+| `avtp_err` | A could not send on Ethernet |
+| `seq_lost` | Packets lost between A and B. The number has 8 bits, so losing exactly 256 in a row does not show |
+| `bad` | B received a malformed AVTP packet |
+| `payload_lost`, `data_err` | Test frames missing or damaged; a damaged frame counts in both |
+| `can_err` | B could not send on CAN |
+
+Frames lost at the very end of a run leave no gap, so always compare the totals too.
 
 ## First two-node test
 
