@@ -190,7 +190,7 @@ send-only socket, `zsock_socket(NET_AF_PACKET, NET_SOCK_RAW, 0)`. Protocol 0
 receives nothing (`subsys/net/ip/connection.c`), so it holds no lock and does
 not fill up with copies of received frames.
 
-### 4.3 A node receives only after it has sent something (fixed, A still to confirm)
+### 4.3 A node receives only after it has sent something (fixed)
 
 After a fresh boot, a board shows `rx=0` until it sends a frame itself. Then the
 waiting frames come out in one burst (13 received, the rest dropped with
@@ -224,8 +224,8 @@ empty exchange *after* enabling data transfer.
   checks the level of IRQ_N as well as its edge. It did not fix this stall.
 
 **Result with patch 0003:** after flashing both boards, B received 1000 of 1000
-tunnel frames from A without having sent anything. Still to do: reset both boards
-and repeat from B to A.
+tunnel frames from A without having sent anything, and A received 1000 of 1000
+from B. A later A to B run delivered 100000 of 100000.
 
 **Workaround without patch 0003:** after booting, send one frame from each board
 (`test eth send <other-mac> 1`) before starting a run.

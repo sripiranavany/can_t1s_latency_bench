@@ -81,9 +81,10 @@ SHELL_CMD_REGISTER(plca, &plca_cmds, "10BASE-T1S PLCA configuration", NULL);
 
 static int cmd_can_show(const struct shell *sh, size_t argc, char **argv)
 {
-	shell_print(sh, "bitrate=%u mode=%s state=%s", can_if_bitrate(),
+	shell_print(sh, "bitrate=%u mode=%s can1=%s can2=%s", can_if_bitrate(),
 		    can_if_loopback() ? "loopback" : "normal",
-		    can_if_started() ? "started" : "stopped");
+		    can_if_started() ? "started" : "stopped",
+		    can2_started() ? "started" : "stopped");
 	return 0;
 }
 
@@ -129,8 +130,8 @@ SHELL_STATIC_SUBCMD_SET_CREATE(can_cmds,
 	SHELL_CMD(show, NULL, "Show CAN config", cmd_can_show),
 	SHELL_CMD_ARG(bitrate, NULL, "bitrate <bps>", cmd_can_bitrate, 2, 0),
 	SHELL_CMD_ARG(mode, NULL, "mode normal|loopback", cmd_can_mode, 2, 0),
-	SHELL_CMD(start, NULL, "Start the CAN controller", cmd_can_start),
-	SHELL_CMD(stop, NULL, "Stop the CAN controller", cmd_can_stop),
+	SHELL_CMD(start, NULL, "Start CAN1 and CAN2", cmd_can_start),
+	SHELL_CMD(stop, NULL, "Stop CAN1 and CAN2", cmd_can_stop),
 	SHELL_SUBCMD_SET_END);
 SHELL_CMD_REGISTER(can, &can_cmds, "CAN (bxCAN) configuration", NULL);
 

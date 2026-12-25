@@ -1,7 +1,8 @@
 /*
  * Data-path checks for CAN and Ethernet (not a measurement tool).
  *
- *   test can send [count]              send CAN frames (ID/size from `bench`)
+ *   test can send [count]              send on CAN1 (ID/size from `bench`)
+ *   test can2 send [count]             the same on CAN2, the test node
  *   test eth send <dst-mac> [count]    send EtherType 0x88b5 frames
  *   test avtp                          CAN <-> AVTP conversion self-test
  *   test stats                         TX/RX counters
@@ -25,7 +26,8 @@
 #define ETH_FRAME_LEN_MIN 60
 #define MAX_COUNT 10000
 
-static atomic_t can_tx_ok, can_tx_err, can_rx, eth_tx_ok, eth_tx_err, eth_rx;
+static atomic_t can_tx_ok, can_tx_err, can_rx, can2_tx_ok, can2_tx_err, can2_rx;
+static atomic_t eth_tx_ok, eth_tx_err, eth_rx;
 /*
  * Separate RX and TX sockets: a blocking recv() on a packet socket holds the
  * socket's lock until a frame arrives, so sending on the same socket would
@@ -39,6 +41,17 @@ static void can_rx_cb(const struct device *dev, struct can_frame *frame, void *u
 	atomic_inc(&can_rx);
 	/* bxCAN calls one callback per frame, so the tunnel cannot add its own filter. */
 	tunnel_on_can_rx(frame);
+}
+
+static void can2_rx_cb(const struct device *dev, struct can_frame *frame, void *user_data)
+{
+	atomic_inc(&can2_rx);
+	tunnel_on_can2_rx(frame);
+}
+
+static void can2_tx_cb(const struct device *dev, int error, void *user_data)
+{
+	atomic_inc(error ? &can2_tx_err : &can2_tx_ok);
 }
 
 static void can_tx_cb(const struct device *dev, int error, void *user_data)
@@ -76,7 +89,9 @@ int test_init(void)
 	struct net_if *iface = bridge_iface();
 
 	if (can_add_rx_filter(can_dev(), can_rx_cb, NULL, &std) < 0 ||
-	    can_add_rx_filter(can_dev(), can_rx_cb, NULL, &ext) < 0) {
+	    can_add_rx_filter(can_dev(), can_rx_cb, NULL, &ext) < 0 ||
+	    can_add_rx_filter(can2_dev(), can2_rx_cb, NULL, &std) < 0 ||
+	    can_add_rx_filter(can2_dev(), can2_rx_cb, NULL, &ext) < 0) {
 		return -EIO;
 	}
 	if (!iface) {
@@ -110,7 +125,8 @@ static int parse_count(const struct shell *sh, const char *s, uint32_t *count)
 	return 0;
 }
 
-static int cmd_can_send(const struct shell *sh, size_t argc, char **argv)
+static int can_send_frames(const struct shell *sh, size_t argc, char **argv,
+			   const struct device *dev, can_tx_callback_t cb)
 {
 	const struct bench_cfg *b = bench_cfg_get();
 	struct can_frame frame = {0};
@@ -127,7 +143,7 @@ static int cmd_can_send(const struct shell *sh, size_t argc, char **argv)
 
 	for (uint32_t i = 0; i < count; i++) {
 		memset(frame.data, (uint8_t)i, b->size);
-		ret = can_send(can_dev(), &frame, K_MSEC(100), can_tx_cb, NULL);
+		ret = can_send(dev, &frame, K_MSEC(100), cb, NULL);
 		if (ret) {
 			break;
 		}
@@ -140,6 +156,16 @@ static int cmd_can_send(const struct shell *sh, size_t argc, char **argv)
 	}
 	shell_print(sh, "queued %u/%u frames; see `test stats`", queued, count);
 	return ret;
+}
+
+static int cmd_can_send(const struct shell *sh, size_t argc, char **argv)
+{
+	return can_send_frames(sh, argc, argv, can_dev(), can_tx_cb);
+}
+
+static int cmd_can2_send(const struct shell *sh, size_t argc, char **argv)
+{
+	return can_send_frames(sh, argc, argv, can2_dev(), can2_tx_cb);
 }
 
 static int cmd_eth_send(const struct shell *sh, size_t argc, char **argv)
@@ -197,6 +223,8 @@ static int cmd_stats(const struct shell *sh, size_t argc, char **argv)
 {
 	shell_print(sh, "can: tx_ok=%ld tx_err=%ld rx=%ld", atomic_get(&can_tx_ok),
 		    atomic_get(&can_tx_err), atomic_get(&can_rx));
+	shell_print(sh, "can2: tx_ok=%ld tx_err=%ld rx=%ld", atomic_get(&can2_tx_ok),
+		    atomic_get(&can2_tx_err), atomic_get(&can2_rx));
 	shell_print(sh, "eth: tx_ok=%ld tx_err=%ld rx=%ld", atomic_get(&eth_tx_ok),
 		    atomic_get(&eth_tx_err), atomic_get(&eth_rx));
 	return 0;
@@ -207,6 +235,9 @@ static int cmd_clear(const struct shell *sh, size_t argc, char **argv)
 	atomic_clear(&can_tx_ok);
 	atomic_clear(&can_tx_err);
 	atomic_clear(&can_rx);
+	atomic_clear(&can2_tx_ok);
+	atomic_clear(&can2_tx_err);
+	atomic_clear(&can2_rx);
 	atomic_clear(&eth_tx_ok);
 	atomic_clear(&eth_tx_err);
 	atomic_clear(&eth_rx);
@@ -217,12 +248,17 @@ SHELL_STATIC_SUBCMD_SET_CREATE(test_can_cmds,
 	SHELL_CMD_ARG(send, NULL, "send [count]", cmd_can_send, 1, 1),
 	SHELL_SUBCMD_SET_END);
 
+SHELL_STATIC_SUBCMD_SET_CREATE(test_can2_cmds,
+	SHELL_CMD_ARG(send, NULL, "send [count]", cmd_can2_send, 1, 1),
+	SHELL_SUBCMD_SET_END);
+
 SHELL_STATIC_SUBCMD_SET_CREATE(test_eth_cmds,
 	SHELL_CMD_ARG(send, NULL, "send <dst-mac> [count]", cmd_eth_send, 2, 1),
 	SHELL_SUBCMD_SET_END);
 
 SHELL_STATIC_SUBCMD_SET_CREATE(test_cmds,
-	SHELL_CMD(can, &test_can_cmds, "CAN test frames", NULL),
+	SHELL_CMD(can, &test_can_cmds, "CAN1 test frames", NULL),
+	SHELL_CMD(can2, &test_can2_cmds, "CAN2 (test node) test frames", NULL),
 	SHELL_CMD(eth, &test_eth_cmds, "Ethernet test frames", NULL),
 	SHELL_CMD(avtp, NULL, "CAN <-> AVTP conversion self-test", cmd_avtp),
 	SHELL_CMD(stats, NULL, "Show counters", cmd_stats),

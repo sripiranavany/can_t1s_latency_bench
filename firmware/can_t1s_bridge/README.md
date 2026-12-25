@@ -8,12 +8,13 @@ Zephyr firmware for the CAN-over-10BASE-T1S latency/jitter test bed. It targets 
 |---|---|
 | LAN865x bring-up, PLCA readout | Builds; checked on one board |
 | Two-node PLCA (beacon), raw Ethernet A to B | Works on two boards |
-| Receiving before the first send | Fixed by Zephyr patch 0003; confirmed on board B, **not yet on board A** (see `docs/debugging-two-node-bringup.md`) |
+| Receiving before the first send | Fixed by Zephyr patch 0003; confirmed on both boards (see `docs/debugging-two-node-bringup.md`) |
 | CAN1 control, shell (`plca`, `can`, `eth`, `bench`) | Builds; partly checked on one board |
 | Data-path tests (`test`) | Builds, **not yet tested on hardware** |
 | Settings persistence (`cfg`) | Builds, **not yet tested on hardware** |
 | Open1722 module, CAN <-> AVTP conversion | Builds, **not yet tested on hardware** |
-| CAN over AVTP tunnel (`bridge`), one direction per board | A to B works on two boards with CAN in loopback: 1000 of 1000 frames, no errors. B to A and real CAN wiring **not yet tested** |
+| CAN2 as test node | Controller works in loopback on both boards; pins and real CAN wiring **not yet tested** |
+| CAN over AVTP tunnel (`bridge`), one direction per board | Works on two boards with CAN in loopback, no errors: A to B 100000 of 100000 frames, B to A 1000 of 1000 (one frame per ms). Real CAN wiring **not yet tested** |
 | Bench instrumentation (markers, timestamps, stats) | Not started |
 
 This directory is separate from `host-tools/with-click-shield/`, which is left untouched as the reference prototype.
@@ -52,7 +53,18 @@ Same pins as socket 3 of the MikroE Click Shield for Nucleo-144; set the socket'
 | INT | PD2 |
 | 3V3 / GND | - |
 
-CAN1: PD1 = TX, PD0 = RX, to an external transceiver (MCP2562 on the carrier PCB). bxCAN is classic CAN only, 1 Mbit/s max.
+Both CAN controllers need an external transceiver (MCP2562 on the carrier PCB). bxCAN is classic CAN only, 1 Mbit/s max.
+
+| Signal | Click Shield build | Carrier / wired build |
+|---|---|---|
+| CAN1 TX | PD1 (CN11-55) | PD1 (CN11-55) |
+| CAN1 RX | PD0 (CN11-57) | PD0 (CN11-57) |
+| CAN2 TX | PB13 (CN12-30) | PB6 (CN12-17) |
+| CAN2 RX | PB12 (CN12-16) | PB5 (CN12-29) |
+
+CAN1 is the bridge. CAN2 plays the outside CAN device, wired to the same CAN bus as CAN1 of its own board: it sends the test frames on the sending board and receives them on the other.
+
+On the Click Shield build, leave socket 2 empty (PB12 is listed as its CS) and remove jumper JP7 on the Nucleo, which connects PB13 to the unused on-board Ethernet PHY.
 
 RST is not on PH1, so the HSE crystal clock stays, which matters for timing.
 
@@ -94,10 +106,10 @@ Connect to the ST-LINK virtual COM port at 115200 8N1 (for example `picocom -b 1
 | `plca show` | PLCA config and beacon status |
 | `plca set <node-id> <node-count>` | Node 0 is the coordinator. The node-id must be below the node-count |
 | `plca enable` / `plca disable` | Enable PLCA / fall back to CSMA/CD |
-| `can show` | Bitrate, mode, state |
+| `can show` | Bitrate, mode, state of CAN1 and CAN2 |
 | `can bitrate <bps>` | 10000 to 1000000 |
-| `can mode normal\|loopback` | Controller mode |
-| `can start` / `can stop` | Start or stop the controller |
+| `can mode normal\|loopback` | Mode of both controllers |
+| `can start` / `can stop` | Start or stop both controllers |
 | `eth show` | Interface state and MAC |
 | `eth mac <aa:bb:cc:dd:ee:ff>` | Set the MAC; briefly takes the interface down |
 
@@ -133,12 +145,14 @@ Settings live in flash at `0x08100000` (32 KB). Do not save during a measurement
 
 | Command | Purpose |
 |---|---|
-| `test can send [count]` | Send CAN frames using the `bench id` and `bench size` settings |
+| `test can send [count]` | Send CAN frames on CAN1 using the `bench id` and `bench size` settings |
+| `test can2 send [count]` | The same on CAN2 |
 | `test eth send <dst-mac> [count]` | Send EtherType `0x88b5` frames |
 | `test avtp` | Self-test of the CAN <-> AVTP conversion; needs no wiring |
 | `test stats` / `test clear` | Show / zero TX and RX counters |
 
 - **One board, CAN:** `can mode loopback`, `test can send 10`, `test stats`: expect `tx_ok=10 rx=10`. This checks the controller only, not the transceiver or wiring.
+- **One board, real CAN bus:** connect CAN1 and CAN2 through two transceivers. `can mode normal`, `test clear`, `test can send 10`, `test can2 send 10`, `test stats`: expect `can: tx_ok=10 rx=10` and `can2: tx_ok=10 rx=10`.
 - **Two boards, CAN:** `can mode normal` on both; send on one and check `rx` on the other. With no other node to acknowledge, sends fail.
 - **Two boards, Ethernet:** `test eth send <other board's MAC> 100`, then check `eth: rx` on the other board.
 
@@ -148,7 +162,7 @@ Settings live in flash at `0x08100000` (32 KB). Do not save during a measurement
 |---|---|
 | `bridge start tx <dst-mac>` | Forward CAN1 to the other board; zeroes the counters |
 | `bridge start rx [check]` | Forward AVTP to CAN1; `check` also verifies the data written by `bridge gen`. Zeroes the counters |
-| `bridge gen [count]` | Send numbered test frames (default `bench count`, 0 = until stopped), one per `bench period`. Needs CAN loopback |
+| `bridge gen [count]` | Send numbered test frames (default `bench count`, 0 = until stopped), one per `bench period`. Sent from CAN2, or from CAN1 in loopback mode |
 | `bridge stop` | Stop and keep the counters |
 | `bridge stats` | Show the counters for each step |
 
@@ -164,6 +178,8 @@ Each board forwards one direction only. The mode is not stored by `cfg save`.
 | 4 | | `bench period 1000`, `bridge gen 1000` |
 | 5 | `bridge stats` | `bridge stats` |
 
+**With real CAN wiring,** use `can mode normal` on both boards instead of `can mode loopback`. The frames then start at CAN2 on A and end at CAN2 on B, and `can2_received` must match the other totals as well.
+
 Pass: `generated`, `can_received`, `avtp_sent` (A), `avtp_received` and `can_sent` (B) are all equal, and every error counter is 0.
 
 | Counter | A non-zero value means |
@@ -174,6 +190,7 @@ Pass: `generated`, `can_received`, `avtp_sent` (A), `avtp_received` and `can_sen
 | `bad` | B received a malformed AVTP packet |
 | `payload_lost`, `data_err` | Test frames missing or damaged; a damaged frame counts in both |
 | `can_err` | B could not send on CAN |
+| `can2_lost`, `can2_data_err`, `can2_overrun` | Test frames missing or damaged between CAN1 and CAN2 on B, or already lost before |
 
 Frames lost at the very end of a run leave no gap, so always compare the totals too.
 

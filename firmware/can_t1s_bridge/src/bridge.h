@@ -16,8 +16,15 @@ int plca_get(struct phy_plca_cfg *cfg);
 int plca_set(int enable, int node_id, int node_count);
 int plca_status(bool *beacon_detected);
 
-/* ---- CAN (can_if.c) ---- */
+/*
+ * ---- CAN (can_if.c) ----
+ * CAN1 is the bridge. CAN2 is a test node that plays the outside CAN device.
+ * Bitrate, mode, start and stop apply to both; the return values and
+ * can_if_started() are about CAN1, so the bridge works without CAN2.
+ */
 const struct device *can_dev(void);
+const struct device *can2_dev(void);
+bool can2_started(void);
 int can_if_set_bitrate(uint32_t bitrate);
 int can_if_set_loopback(bool loopback);
 int can_if_start(void);
@@ -42,6 +49,7 @@ int test_init(void);
 int tunnel_init(void);
 /* Called for every received CAN frame (interrupt) and Ethernet frame (thread). */
 void tunnel_on_can_rx(const struct can_frame *frame);
+void tunnel_on_can2_rx(const struct can_frame *frame);
 void tunnel_on_eth_rx(const uint8_t *buf, size_t len);
 
 #endif /* BRIDGE_H */

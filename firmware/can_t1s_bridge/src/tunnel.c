@@ -3,9 +3,13 @@
  *
  *   bridge start tx <dst-mac>   CAN1 -> AVTP -> Ethernet
  *   bridge start rx [check]     Ethernet -> AVTP -> CAN1
- *   bridge gen [count]          numbered test frames (tx board, CAN loopback)
+ *   bridge gen [count]          numbered test frames (tx board)
  *   bridge stop
  *   bridge stats                per-step counters, to see where a frame was lost
+ *
+ * Test frames enter through CAN2, wired to the same bus as CAN1. On the rx board
+ * CAN2 receives what CAN1 sends, as the target device would. In CAN loopback mode
+ * there is no bus, so CAN1 sends the test frames to itself and CAN2 is unused.
  *
  * One direction per board also means a frame can never be echoed back, even
  * with CAN in loopback mode.
@@ -52,8 +56,15 @@ static uint8_t tx_seq;
 /* tx board */
 static atomic_t gen_ok, gen_err, can_rx, queue_full, avtp_tx, avtp_tx_err;
 /* rx board */
-static atomic_t avtp_rx, avtp_bad, can_tx, can_tx_err, data_err;
-static struct seq_track avtp_track, payload_track;
+static atomic_t avtp_rx, avtp_bad, can_tx, can_tx_err, can2_rx;
+static struct seq_track avtp_track;
+
+/* Checks frames from `bridge gen`, once after AVTP and once on CAN2. */
+struct payload_check {
+	struct seq_track track;
+	atomic_t data_err;
+};
+static struct payload_check avtp_check, can2_check;
 
 static atomic_t gen_running;
 static uint32_t gen_count;
@@ -124,15 +135,28 @@ static void can_tx_cb(const struct device *dev, int error, void *user_data)
 	atomic_inc(error ? &can_tx_err : &can_tx);
 }
 
-static void check_frame(const struct can_frame *frame)
+static void check_frame(struct payload_check *c, const struct can_frame *frame)
 {
 	uint32_t counter = sys_get_be32(&frame->data[0]);
 
 	if (frame->dlc != 8 || sys_get_be32(&frame->data[4]) != (counter ^ PAYLOAD_XOR)) {
-		atomic_inc(&data_err);
+		atomic_inc(&c->data_err);
 		return;
 	}
-	seq_track_update(&payload_track, counter, UINT32_MAX);
+	seq_track_update(&c->track, counter, UINT32_MAX);
+}
+
+/* Runs in the CAN interrupt. */
+void tunnel_on_can2_rx(const struct can_frame *frame)
+{
+	/* In loopback mode CAN2 is not connected to CAN1. */
+	if (atomic_get(&mode) != TUNNEL_RX || can_if_loopback()) {
+		return;
+	}
+	atomic_inc(&can2_rx);
+	if (check_payload) {
+		check_frame(&can2_check, frame);
+	}
 }
 
 /* Runs in the Ethernet receive thread. */
@@ -153,7 +177,7 @@ void tunnel_on_eth_rx(const uint8_t *buf, size_t len)
 	atomic_inc(&avtp_rx);
 	seq_track_update(&avtp_track, seq, UINT8_MAX);
 	if (check_payload) {
-		check_frame(&frame);
+		check_frame(&avtp_check, &frame);
 	}
 	if (can_send(can_dev(), &frame, CAN_SEND_TIMEOUT, can_tx_cb, NULL)) {
 		atomic_inc(&can_tx_err);
@@ -173,6 +197,7 @@ static void gen_thread(void *a, void *b, void *c)
 		k_sem_take(&gen_sem, K_FOREVER);
 
 		const struct bench_cfg *cfg = bench_cfg_get();
+		const struct device *dev = can_if_loopback() ? can_dev() : can2_dev();
 		struct can_frame frame = {
 			.id = cfg->can_id,
 			.flags = cfg->ext_id ? CAN_FRAME_IDE : 0,
@@ -183,7 +208,7 @@ static void gen_thread(void *a, void *b, void *c)
 				     atomic_get(&mode) == TUNNEL_TX; i++) {
 			sys_put_be32(i, &frame.data[0]);
 			sys_put_be32(i ^ PAYLOAD_XOR, &frame.data[4]);
-			if (can_send(can_dev(), &frame, CAN_SEND_TIMEOUT, gen_tx_cb, NULL)) {
+			if (can_send(dev, &frame, CAN_SEND_TIMEOUT, gen_tx_cb, NULL)) {
 				atomic_inc(&gen_err);
 			}
 			k_usleep(cfg->period_us);
@@ -222,7 +247,7 @@ static void stop_and_clear(void)
 {
 	atomic_t *const counters[] = {&gen_ok,  &gen_err,  &can_rx, &queue_full, &avtp_tx,
 				      &avtp_tx_err, &avtp_rx, &avtp_bad, &can_tx, &can_tx_err,
-				      &data_err};
+				      &can2_rx};
 
 	atomic_set(&mode, TUNNEL_OFF);
 	while (atomic_get(&gen_running)) {
@@ -237,7 +262,8 @@ static void stop_and_clear(void)
 	tx_seq = 0;
 	avtp_track = (struct seq_track){0};
 	/* The generator starts at 0, so a lost first frame is noticed too. */
-	payload_track = (struct seq_track){.synced = true};
+	avtp_check = (struct payload_check){.track.synced = true};
+	can2_check = (struct payload_check){.track.synced = true};
 }
 
 static int cmd_start_tx(const struct shell *sh, size_t argc, char **argv)
@@ -299,9 +325,8 @@ static int cmd_gen(const struct shell *sh, size_t argc, char **argv)
 		shell_error(sh, "run `bridge start tx <dst-mac>` first");
 		return -EINVAL;
 	}
-	/* In normal mode CAN1 does not receive its own frames. */
-	if (!can_if_loopback() || !can_if_started()) {
-		shell_error(sh, "needs `can mode loopback` and `can start`");
+	if (!can_if_started() || (!can_if_loopback() && !can2_started())) {
+		shell_error(sh, "CAN is stopped, see `can show`");
 		return -EINVAL;
 	}
 	if (cfg->size != 8) {
@@ -315,8 +340,8 @@ static int cmd_gen(const struct shell *sh, size_t argc, char **argv)
 	}
 	gen_count = count;
 	k_sem_give(&gen_sem);
-	shell_print(sh, "sending %u frames, one per %u us; see `bridge stats`", count,
-		    cfg->period_us);
+	shell_print(sh, "sending %u frames from %s, one per %u us; see `bridge stats`", count,
+		    can_if_loopback() ? "CAN1 (loopback)" : "CAN2", cfg->period_us);
 	return 0;
 }
 
@@ -340,7 +365,18 @@ static int cmd_stats(const struct shell *sh, size_t argc, char **argv)
 		    atomic_get(&can_tx_err));
 	if (check_payload) {
 		shell_print(sh, "rx: payload_lost=%u payload_order=%u data_err=%ld",
-			    payload_track.lost, payload_track.order, atomic_get(&data_err));
+			    avtp_check.track.lost, avtp_check.track.order,
+			    atomic_get(&avtp_check.data_err));
+	}
+	if (can_if_loopback()) {
+		return 0;
+	}
+	shell_print(sh, "rx: can2_received=%ld can2_overrun=%u", atomic_get(&can2_rx),
+		    can_stats_get_rx_overruns(can2_dev()));
+	if (check_payload) {
+		shell_print(sh, "rx: can2_lost=%u can2_order=%u can2_data_err=%ld",
+			    can2_check.track.lost, can2_check.track.order,
+			    atomic_get(&can2_check.data_err));
 	}
 	return 0;
 }
